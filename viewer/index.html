@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Azure Kinect viewer</title>
+<style>
+  :root { --bg: #111418; --panel: rgba(24, 28, 34, 0.88); --line: #2c333d; --text: #d8dde4; --dim: #8b95a3; --acc: #6cb2ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; overflow: hidden; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #layout { position: fixed; inset: 0; display: flex; pointer-events: none; }
+  #view3d { flex: 1; position: relative; pointer-events: auto; cursor: grab; }
+  #view3d.drag { cursor: grabbing; }
+  #side { width: 34%; min-width: 260px; max-width: 520px; display: flex; flex-direction: column; gap: 6px;
+    padding: 6px; border-left: 1px solid var(--line); pointer-events: auto; overflow: hidden; }
+  body.only3d #side { display: none; }
+  body.only2d #view3d { display: none; }
+  body.only2d #side { width: 100%; max-width: none; flex-direction: row; flex-wrap: wrap; border-left: 0; }
+  body.only2d .panel { flex: 1 1 45%; min-height: 45%; }
+  .panel { position: relative; flex: 1 1 0; min-height: 0; border: 1px solid var(--line); border-radius: 4px; }
+  .panel.hidden { display: none; }
+  .panel .label { position: absolute; left: 6px; top: 4px; color: var(--dim); font-size: 11px; pointer-events: none;
+    text-shadow: 0 0 3px #000; }
+  .panel .note { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: var(--dim); pointer-events: none; }
+  #controls { position: fixed; left: 8px; top: 8px; width: 238px; padding: 8px 10px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 6px; pointer-events: auto; user-select: none; }
+  #controls.collapsed .body { display: none; }
+  #controls h1 { font-size: 12px; margin: 0 0 6px; font-weight: 600; display: flex; justify-content: space-between; }
+  #controls h1 button { padding: 0 6px; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+  .row label { width: 62px; color: var(--dim); flex: none; }
+  .row input[type=range] { flex: 1; min-width: 0; }
+  .row .val { width: 46px; text-align: right; font-variant-numeric: tabular-nums; }
+  .row select { flex: 1; }
+  button, select { background: #222831; color: var(--text); border: 1px solid #3a4350; border-radius: 4px;
+    font: inherit; padding: 2px 7px; cursor: pointer; }
+  button:hover { border-color: var(--acc); }
+  button.on { background: #24486e; border-color: var(--acc); }
+  .checks label { width: auto; color: var(--text); margin-right: 6px; }
+  #stats { position: fixed; right: 8px; bottom: 8px; padding: 6px 9px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 6px; font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; color: var(--text); }
+  body:not(.only3d):not(.only2d) #stats { right: calc(min(max(34%, 260px), 520px) + 8px); }
+  body.only2d #stats { right: 8px; }
+  #hover { position: fixed; pointer-events: none; padding: 3px 6px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 4px; display: none; white-space: pre; font-variant-numeric: tabular-nums; }
+  #banner { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); padding: 6px 12px; background: #4a2a12;
+    border: 1px solid #a8642a; border-radius: 6px; display: none; }
+  .help { color: var(--dim); margin-top: 6px; font-size: 11px; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="layout">
+  <div id="view3d"></div>
+  <div id="side">
+    <div class="panel" id="p-depth" data-kind="depth"><span class="label">Depth</span></div>
+    <div class="panel" id="p-ir" data-kind="ir"><span class="label">IR</span></div>
+    <div class="panel" id="p-color" data-kind="color"><span class="label">Colour</span><span class="note" id="color-note"></span></div>
+  </div>
+</div>
+
+<div id="controls">
+  <h1><span>Azure Kinect viewer</span><button id="collapse" title="Hide controls">–</button></h1>
+  <div class="body">
+    <div class="row"><button id="pause" title="Space">Pause</button><button id="reset" title="R">Reset view</button>
+      <button id="v-top" title="2">Top</button><button id="v-side" title="3">Side</button></div>
+    <div class="row"><label>Layout</label><select id="layout-sel">
+      <option value="both">3D + 2D</option><option value="only3d">3D only</option><option value="only2d">2D only</option></select></div>
+    <div class="row checks"><label>2D:</label>
+      <label><input type="checkbox" id="show-depth" checked> depth</label>
+      <label><input type="checkbox" id="show-ir" checked> IR</label>
+      <label><input type="checkbox" id="show-color" checked> colour</label></div>
+    <div class="row"><label>Colour by</label><select id="cmode">
+      <option value="0">depth</option><option value="1">IR</option><option value="2">RGB</option><option value="3">white</option></select></div>
+    <div class="row"><label>Point size</label><input type="range" id="psize" min="1" max="8" step="0.5" value="2"><span class="val" id="psize-v"></span></div>
+    <div class="row"><label>Near</label><input type="range" id="near" min="0" max="6000" step="10" value="200"><span class="val" id="near-v"></span></div>
+    <div class="row"><label>Far</label><input type="range" id="far" min="100" max="10000" step="10" value="4000"><span class="val" id="far-v"></span></div>
+    <div class="row"><label>IR gain</label><input type="range" id="irgain" min="-3" max="3" step="0.1" value="0"><span class="val" id="irgain-v"></span></div>
+    <div class="row checks"><label><input type="checkbox" id="axes" checked> camera axes</label></div>
+    <div class="help">Drag: orbit · right-drag or shift-drag: pan · wheel/pinch: zoom<br>
+      Keys: Space pause · R reset · 1 camera · 2 top · 3 side<br>Hover a 2D panel for depth and XYZ.</div>
+  </div>
+</div>
+<div id="stats">connecting…</div>
+<div id="hover"></div>
+<div id="banner"></div>
+<script src="viewer.js"></script>
+</body>
+</html>

@@ -2,7 +2,7 @@
  * mac-kinect's OpenK4A CPU/Metal pipeline, served on a Unix-domain socket.
  *
  * Local addition to mac-kinect (not upstream). No TCP/IP listener: the only
- * endpoint is OUTDIR/kinect.sock (mode 0600), so nothing is reachable from any
+ * endpoint is OUTDIR/kinect.sock (owner only), so nothing is reachable from any
  * network interface. Opens only the Kinect depth MCU (045e:097c); never touches
  * the colour camera or any other USB/UVC device.
  *
@@ -29,7 +29,7 @@
  *   then u16 depth_mm[576][640] (0 = invalid), u16 ir[576][640]
  *   Header is 72 bytes.
  *
- * Socket protocol: client sends 9 bytes: 'F' + u64 min_sequence. The server
+ * Socket protocol (several clients at once, up to 8): client sends 9 bytes: 'F' + u64 min_sequence. The server
  * replies with the newest frame once its sequence >= min_sequence, or after
  * 2 s with whatever it has (the client checks the sequence). 'C' returns
  * intrinsics.json (u32 length + bytes).
@@ -240,7 +240,7 @@ static void serve_client(int fd, uint8_t *copy)
     for (;;)
     {
         uint8_t cmd;
-        if (!recv_all(fd, &cmd, 1)) return;
+        if (stopping || !recv_all(fd, &cmd, 1)) return;
         if (cmd == 'C')
         {
             uint32_t len = (uint32_t)intrinsics_len;
@@ -269,38 +269,101 @@ static void serve_client(int fd, uint8_t *copy)
     }
 }
 
+/* One thread per client (at most MAX_CLIENTS), so a long-lived reader such as
+ * the viewer never blocks another client. Each thread keeps its own copy buffer. */
+#define MAX_CLIENTS 8
+static pthread_mutex_t clients_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t clients_done = PTHREAD_COND_INITIALIZER;
+static int clients;
+
+static void *client_thread(void *arg)
+{
+    int fd = (int)(intptr_t)arg;
+    uint8_t *copy = malloc(RECORD_BYTES);
+    if (copy) serve_client(fd, copy);
+    free(copy);
+    close(fd);
+    pthread_mutex_lock(&clients_lock);
+    clients--;
+    pthread_cond_broadcast(&clients_done);
+    pthread_mutex_unlock(&clients_lock);
+    return NULL;
+}
+
 static void *server_thread(void *arg)
 {
     (void)arg;
-    uint8_t *copy = malloc(RECORD_BYTES);
-    if (!copy) return NULL;
     while (!stopping)
     {
         struct pollfd pfd = {listen_fd, POLLIN, 0};
         if (poll(&pfd, 1, 200) <= 0) continue;
         int fd = accept(listen_fd, NULL, NULL);
         if (fd < 0) continue;
-        serve_client(fd, copy); /* serial: one client at a time, each request is ~1 ms */
-        close(fd);
+        pthread_mutex_lock(&clients_lock);
+        bool room = clients < MAX_CLIENTS;
+        if (room) clients++;
+        pthread_mutex_unlock(&clients_lock);
+        pthread_t t;
+        if (!room || pthread_create(&t, NULL, client_thread, (void *)(intptr_t)fd) != 0)
+        {
+            if (room)
+            {
+                pthread_mutex_lock(&clients_lock);
+                clients--;
+                pthread_mutex_unlock(&clients_lock);
+            }
+            close(fd); /* too many clients: refuse */
+            continue;
+        }
+        pthread_detach(t);
     }
-    free(copy);
+    /* clients notice `stopping` within their 2 s socket timeouts */
+    pthread_mutex_lock(&clients_lock);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 3;
+    while (clients > 0)
+        if (pthread_cond_timedwait(&clients_done, &clients_lock, &deadline) == ETIMEDOUT) break;
+    pthread_mutex_unlock(&clients_lock);
     return NULL;
 }
 
-static bool open_socket(const char *dir, char *path, size_t path_size)
+/* macOS limits Unix socket paths to 103 bytes. If OUTDIR/name is longer, the
+ * socket is bound in the per-user temporary folder (mode 0700) and OUTDIR/name
+ * becomes a symlink to it; clients that hit the limit connect to the target. */
+static int bind_socket(const char *dir, const char *name, char *path, size_t path_size, char *bound,
+                       size_t bound_size)
 {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    if ((size_t)snprintf(path, path_size, "%s/kinect.sock", dir) >= sizeof(addr.sun_path)) return false;
-    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
+    snprintf(path, path_size, "%s/%s", dir, name);
+    snprintf(bound, bound_size, "%s", path);
+    if (strlen(path) >= sizeof(addr.sun_path))
+    {
+        char tmp[1024];
+        size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, tmp, sizeof(tmp));
+        if (n < 2 || n > sizeof(tmp)) return -1;
+        uint32_t h = 2166136261u; /* FNV-1a of the public path: one socket per OUTDIR */
+        for (const char *c = path; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+        snprintf(bound, bound_size, "%s%sk4a-%08x-%s", tmp, tmp[n - 2] == '/' ? "" : "/", h, name);
+        if (strlen(bound) >= sizeof(addr.sun_path)) return -1;
+    }
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", bound);
     unlink(path);
-    listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (listen_fd < 0) return false;
+    if (strcmp(bound, path) != 0) unlink(bound);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
     mode_t old = umask(077);
-    bool ok = bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(listen_fd, 4) == 0;
+    bool ok = bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(fd, 8) == 0;
     umask(old);
-    return ok;
+    if (ok && strcmp(bound, path) != 0) ok = symlink(bound, path) == 0;
+    if (!ok)
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
 }
 
 static void put_u64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
@@ -387,7 +450,7 @@ int main(int argc, char **argv)
     bool streaming = false;
     pthread_t server;
     bool server_started = false;
-    char sock_path[4096] = "";
+    char sock_path[4096] = "", sock_bound[4096] = "";
 
     if (depthmcu_create(0, &device) != K4A_RESULT_SUCCEEDED || !depthmcu_wait_is_ready(device))
     {
@@ -427,7 +490,8 @@ int main(int argc, char **argv)
     }
     if (use_socket)
     {
-        if (!open_socket(dir, sock_path, sizeof(sock_path)) ||
+        listen_fd = bind_socket(dir, "kinect.sock", sock_path, sizeof(sock_path), sock_bound, sizeof(sock_bound));
+        if (listen_fd < 0 ||
             pthread_create(&server, NULL, server_thread, NULL) != 0)
         {
             fprintf(stderr, "Cannot open %s/kinect.sock\n", dir);
@@ -576,6 +640,7 @@ cleanup:
     }
     if (listen_fd >= 0) close(listen_fd);
     if (sock_path[0]) unlink(sock_path);
+    if (sock_bound[0] && strcmp(sock_bound, sock_path) != 0) unlink(sock_bound);
     if (record_file) fclose(record_file);
     if (streaming) depthmcu_depth_stop_streaming(device, false);
     if (device) depthmcu_destroy(device);

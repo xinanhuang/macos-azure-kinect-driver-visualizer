@@ -85,7 +85,10 @@ class KinectDepth:
         if self._sock is None:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.settimeout(self.timeout)
-            s.connect(self.sock_path)
+            path = self.sock_path
+            if len(os.fsencode(path)) > 103:  # macOS socket path limit: the daemon left a symlink to a short path
+                path = os.path.realpath(path)
+            s.connect(path)
             self._sock = s
         return self._sock
 

@@ -13,3 +13,7 @@ licence.
 | [fcjr/dk-link](https://github.com/fcjr/dk-link) | MIT | documentation of the ToF calibration-block layout only. No code is used. |
 
 The Microsoft depth engine (`libdepthengine`) is not used, needed or included.
+
+The viewer (`viewer/`, `python/kinect_viewer.py`) uses no third-party code: the
+page is plain WebGL2 and loads nothing from the internet. `tools/kinect_colord.m`
+uses only Apple's system frameworks (AVFoundation, Core Media, Core Video).

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Configure and build mac-kinect from the sources in src/ (scripts/fetch_sources.sh); no downloads.
+# Configure and build mac-kinect from the sources in src/ (scripts/fetch_sources.sh), then kinect_colord; no downloads.
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$ROOT/venv/bin:$PATH"
@@ -13,3 +13,4 @@ cmake -S "$ROOT/src/mac-kinect" -B "$ROOT/build/mac-kinect" -G Ninja \
   -DFETCHCONTENT_SOURCE_DIR_OPENK4A_CPU="$ROOT/src/OpenK4A" \
   -DPython3_EXECUTABLE="$ROOT/venv/bin/python"
 nice -n 19 cmake --build "$ROOT/build/mac-kinect" --parallel "${JOBS:-4}" "$@"
+sh "$ROOT/scripts/build_color.sh"
