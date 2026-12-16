@@ -1,0 +1,8 @@
+
+# ---- armlab local additions (appended by scripts/apply_local_patch.sh) ----
+add_executable(kinect_depthd kinect_depthd.c)
+target_link_libraries(kinect_depthd PRIVATE native_depth_cpu k4ainternal::depth_mcu k4ainternal::image k4ainternal::allocator k4a::k4a)
+add_executable(export_tables export_tables.c)
+target_link_libraries(export_tables PRIVATE native_depth_cpu)
+add_executable(decode_raw decode_raw.c)
+target_link_libraries(decode_raw PRIVATE native_depth_cpu)

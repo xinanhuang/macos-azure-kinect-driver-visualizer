@@ -1,0 +1,12 @@
+/src/
+/venv/
+/deps/
+/build/
+/calib/
+/run/
+/data/
+*.npz
+*.rec
+*.bin
+.DS_Store
+__pycache__/
