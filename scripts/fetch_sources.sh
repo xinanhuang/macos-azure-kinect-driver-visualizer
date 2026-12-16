@@ -18,8 +18,8 @@ clone_at() {  # dir url commit
 clone_at mac-kinect https://github.com/zapplebee/mac-kinect.git d1cbb10bacd8ce28194368a0fafdfc3f37adaff0
 clone_at OpenK4A    https://github.com/LukeSchoen/OpenK4A.git   f192ef34b3df2845d944c7065ce6d1ec4b7bdb7a
 clone_at k4a-sdk    https://github.com/djpiper28/Azure-Kinect-Sensor-SDK.git 59047d3ca78fddde8b3844a50aa3fbb22d7e1f6f
-# only the submodules mac-kinect's build uses, at the commits the SDK pins
-git -C "$SRC/k4a-sdk" submodule update -q --init --depth 1 \
+# only the submodules mac-kinect's build uses (and theirs), at the commits the SDK pins
+git -C "$SRC/k4a-sdk" submodule update -q --init --recursive --depth 1 \
   extern/azure_c_shared/src extern/cjson/src extern/libjpeg-turbo/src extern/libuvc/src extern/spdlog/src
 if [ ! -d "$SRC/libusb/.git" ]; then
   git -c advice.detachedHead=false clone -q --depth 1 --branch v1.0.30 https://github.com/libusb/libusb.git "$SRC/libusb"
